@@ -11,32 +11,19 @@ if not exist "%EX%" echo("%EX%" не найден, выходим.& echo(& pause
 if "%~1"=="" (
     echo(Из указанных %IN% извлекается минимальная версия Android.
     echo(В папке с %IN%-файлами будет создан файл %CMDN%-log.txt.
-    echo(Перетащите %IN%-файлы на скрипт.
-    echo(
-    pause
-    exit /b
+    echo(Перетащите %IN%-файлы на скрипт.& echo(& pause & exit /b
 )
 :: Эти set нужно задать до входа в loop
-set "TMPF=%temp%\aapt_%random%%random%.tmp"
+set "TMPF=%temp%\aapt_%random%.tmp"
 set "DST=%~dp1%CMDN%-log.txt"
 set "HAS_DST="
 
 :loop
 set "FILE=%~1"
 set "NAME=%~nx1"
-if "%~1"=="" goto finish
-if not exist "%FILE%" (
-    echo("%NAME%" - отсутствует, пропущен.
-    echo(
-    shift
-    goto loop
-)
-if /i not "%~x1"=="%IN%" (
-    echo("%NAME%" - неподдерживаемый формат файла, пропущен.
-    echo(
-    shift
-    goto loop
-)
+if "%~1"=="" goto done
+if not exist "%FILE%" echo("%NAME%" - отсутствует, пропущен.& echo(& goto next
+if /i not "%~x1"=="%IN%" echo("%NAME%" - неподдерживаемый формат файла, пропущен.& echo(& goto next
 :: Если мы здесь, значит найден APK-Файл для обработки
 :: Если файл %DST% уже существует, то перезаписываем его только если был обработан хотя бы один APK
 :: HAS_DST = 1 означает, что заголовок уже записан (и лог перезаписан)
@@ -53,9 +40,9 @@ set "HAS_DST=1"
 :go
 echo(Обработка "%NAME%" ...
 "%EX%" dump badging "%FILE%">"%TMPF%"
-set "SDKLINE="
 set "SDKF=%TMPF%.sdk"
 findstr /c:"minSdkVersion" "%TMPF%" >"%SDKF%"
+set "SDKLINE="
 set /p "SDKLINE=" <"%SDKF%"
 del "%SDKF%"
 if not defined SDKLINE (
@@ -101,10 +88,11 @@ set "ARCH=%ARCH:*native-code: =%"
 >>"%DST%" echo(CPU_arch: %ARCH%.
 >>"%DST%" echo(
 
+:next
 shift
 goto loop
 
-:finish
+:done
 if exist "%TMPF%" del "%TMPF%"
 if not defined HAS_DST (
     echo(

@@ -52,40 +52,43 @@ exit /b
 set "CMDN=%~n0"
 set "CNTALL=0"
 set "CNTP=0"
-set "ATTR=%~a1"
-if /i "%ATTR:~0,1%"=="d" goto mode_folder
 
-set "FLD=%~dp1"
-pushd "%FLD%"
+rem Определяем режим работы - файлы или папка
+set "ATTR=%~a1"
+if /i "%ATTR:~0,1%"=="d" goto folder
+
 echo(Обработка списка JPG-файлов...
 echo(
-
-:loop
+set "FLD=%~dp1"
+pushd "%FLD%"
+:files
 if "%~1"=="" goto done
+rem Папки пропускаем
 set "ATTR=%~a1"
 if /i "%ATTR:~0,1%"=="d" goto next
 set "FN=%~nx1"
+set "BASE=%~n1"
+set "EXT=%~x1"
 call :go
 :next
 shift
-goto loop
+goto files
 
-:mode_folder
-pushd "%~f1"
+:folder
 echo(Обработка папки "%~f1"...
 echo(
-rem Обработка файлов в папке (папок среди них быть уже не может - это фильтрует dir /a-d)
-for /f "delims=" %%i in ('dir /b /a-d') do (
+rem Используем pushd+popd, а не cd /d на случай обработки файлов в сетевых папках \\server\share\file.ext
+rem Цикл for * находит только файлы. Папки игнорируются
+pushd "%~f1"
+for %%i in (*) do (
     set "FN=%%i"
+    set "BASE=%%~ni"
+    set "EXT=%%~xi"
     call :go
 )
 goto done
 
 :go
-for %%f in ("%FN%") do (
-    set "BASE=%%~nf"
-    set "EXT=%%~xf"
-)
 if "%EXT%"=="" exit /b
 if /i "%EXT%"==".jpg" goto jpg_ok
 if /i "%EXT%"==".jpeg" goto jpg_ok
@@ -134,8 +137,8 @@ if %CNTALL% GTR 0 set "TXT_ALL=Обработано JPG: %CNTALL%"
 if %CNTP% GTR 0 set "TXT_PROGR=Помечено как PROGR: %CNTP%"
 if %CNTALL% GTR 0 echo(%TXT_ALL%
 if %CNTP% GTR 0 echo(%TXT_PROGR%
-set "HF=%temp%\%CMDN%-hlp-%random%%random%.txt"
-set "VB=%temp%\%CMDN%-hlp-%random%%random%.vbs"
+set "HF=%temp%\%CMDN%-hlp-%random%.txt"
+set "VB=%temp%\%CMDN%-hlp-%random%.vbs"
 >"%HF%" echo(%VRS%
 >>"%HF%" echo(%CMDN% закончил работу.
 >>"%HF%" echo(

@@ -1,684 +1,444 @@
 @echo off
-set "DO=Media Renamer"
+set "DO=media renamer"
 title Froz %DO%
-set "VRS=Froz %DO% v04.08.2026"
+set "VRS=Froz %DO% v06.12.2026"
 echo(%VRS%
 echo(
-set "VCR=%~dp0bin\VC_redist.x64.exe"
+set "CMDN=%~n0"
+
+set "EX=%~dp0bin\exiv2.exe"
+if not exist "%EX%" set "ERR_MSG=Не найден "%EX%". Положите exiv2.exe и exiv2.dll в папку bin." & goto env_err
 if exist "%SystemRoot%\System32\vcruntime140_1.dll" goto vcok
-if not exist "%VCR%" (
-    echo("%VCR%" не найден, выходим.
-    echo(Ссылка для скачивания - в readme.txt.
-    echo(& pause & exit /b
-)
+set "VCR=%~dp0bin\VC_redist.x64.exe"
+if not exist "%VCR%" set "ERR_MSG="%VCR%" не найден. Ссылка для скачивания - в %CMDN%.txt." & goto env_err
 echo(Компоненты Visual C++ не найдены.
 echo(Начата установка "%VCR%"...
-echo(Потребуется подтверждение администратором в окне повышения прав!
-echo(
+echo(Потребуется подтверждение администратором в окне повышения прав!& echo(
 rem Запуск установки в тихом режиме с ожиданием завершения
 start /wait "" "%VCR%" /q /norestart
-rem Повторная проверка после установки
-if not exist "%SystemRoot%\System32\vcruntime140_1.dll" (
-    echo(Установка "%VCR%" завершилась с ошибкой или требует перезагрузки, выходим.
-    echo(& pause & exit /b
-)
-echo(Компоненты Visual C++ успешно установлены.
-echo(
+rem Повторная проверка после установки - нужна для перехода к ошибке
+if exist "%SystemRoot%\System32\vcruntime140_1.dll" goto vcok
+set "ERR_MSG=Установка "%VCR%" завершилась с ошибкой или требует перезагрузки."
+:env_err
+echo(& echo(%ERR_MSG%
+echo(& pause & exit /b
+
 :vcok
-set "EX=%~dp0bin\exiv2.exe"
-if exist "%EX%" goto exok
+if not "%~1"=="" goto go
+rem Справка при запуске без параметров
+echo(Пакетное переименование по маске: ГГГГ-ММ-ДД_ЧЧММСС_имя.ext
 echo(
-echo(Не найден "%EX%". Положите exiv2.exe и exiv2.dll в папку bin.
+echo(Перетащите ПАПКУ или ФАЙЛЫ на скрипт (подпапки игнорируются).
+echo(Нельзя перетаскивать файлы из окна "Поиск" или из "Библиотеки"
+echo(- все файлы должны быть в одной папке!
+echo(ВНИМАНИЕ: из-за лимита cmd (8191 символ) влезает ~100-200 файлов,
+echo(остальные отбросятся. Для больших объёмов перетаскивайте папку.
 echo(
-pause
-exit /b
-:exok
-if not "%~1"=="" goto work
-echo(Пакетное переименование файлов по маске: ГГГГ-ММ-ДД_ЧЧММСС_имя.ext
+echo(Приоритет даты: EXIF (JPG) ^> XMP (JPG, с копированием в EXIF) ^>
+echo( дата+время в имени ^> дата в имени + время DLM ^> DLM.
+echo(Запись EXIF: если в JPG нет DTO (ни в EXIF, ни в XMP), скрипт покажет дату
+echo( (из имени/DLM) и предложит: применить ко всем, применить, ввести вручную или выйти.
 echo(
-echo(Перетащите папку или файлы на скрипт.
-echo(Если первый аргумент - папка, обработает все файлы в ней.
-echo(
-echo(ВНИМАНИЕ! cmd.exe ограничивает командную строку 8191 символом (путь к скрипту + файлы).
-echo(При превышении лимита скрипт молча закроется при старте. В лимит влезает 100-200 файлов.
-echo(Надёжнее перетаскивать папку с файлами.
-echo(
-echo(Работает с:
-echo(  - EXIF в JPG (DTO) - приоритет
-echo(  - Датой в имени файла (разные форматы, пробелы, разделители)
-echo(  - Датой изменения файла (DLM)
-echo(
-echo(Особенности:
-echo(  - Удаляет префиксы: IMG_, VID_, DSC_, PIC_
-echo(  - Не переименовывает файлы, уже соответствующие маске
-echo(  - При конфликтах имён добавляет _1, _2 и т.д.
-echo(  - Приоритет: EXIF ^> имя ^> DLM
+echo(Особенности: убирает IMG/VID/DSC (с _ или -); при конфликтах добавляет
+echo(_1, _2...; пропускает файлы, если итоговое имя совпадает с текущим.
+echo(Подробнее: см. %CMDN%.txt
 echo(
 echo(
 pause
 exit /b
 
-:work
+:go
 rem === КОММЕНТАРИИ К ЛОГИКЕ РАБОТЫ ===
-rem Приоритет дат - EXIF.DTO > имя (дата_время) > имя (дата) + DLM > DLM
-rem DTOALL - флаг после [a] - автоматически пишет EXIF в JPG без DTO
+rem Приоритет дат - EXIF.DTO > Xmp.xmp.CreateDate (копируется в EXIF.DTO)
+rem > имя (дата_время) > имя (дата) + DLM > DLM
+rem DTOALL - флаг после [a] - автоматически пишет EXIF в JPG без DTO (если нет ни в EXIF, ни в XMP)
 rem Конфликты - добавляет _1, _2...
-set "CMDN=%~n0"
+
+rem Определение режима работы - 'папка' (MODE_FOLDER=1) или 'файлы' (MODE_FOLDER не задан).
+rem Разделяем присваивания без &, чтобы символ ^ в пути %~1 не экранировал кавычки парсера.
+rem От символа '=' в пути/имени первого аргумента (%~1) в cmd защиты нет - на нём скрипт штатно упадёт. Пусть.
+set "ATTR=%~a1"
+if /i not "%ATTR:~0,1%"=="d" goto mode_files_init
+set "MODE_FOLDER=1"
+set "FLD=%~f1"
+goto do_pushd
+
+:mode_files_init
+set "MODE_FOLDER="
+set "FLD=%~dp1"
+
+:do_pushd
+rem Инициализация рабочей папки (общая для обоих режимов; pushd поддерживает сетевые пути \\server\share)
+pushd "%FLD%"
+if not errorlevel 1 goto init_temp
+echo(Ошибка: не удалось открыть папку "%FLD%".
+pause & exit /b
+
+:init_temp
+rem Глобальные счётчики - CNT=переименовано, CNTEXIF=EXIF записано, CNTSKIP=пропущено
+rem DTOALL - флаг диалога с юзером "записать DTO во все последующие файлы без DTO"
+rem ABORT - флаг экстренного выхода по [q] для безопасного завершения циклов и очистки temp
+rem DLMV и TDTO создадим лениво при первой реальной необходимости
+rem (экономия I/O на архивах без JPG или с готовыми датами)
+set "CNT=0" & set "CNTEXIF=0" & set "CNTSKIP=0" & set "DTOALL=" & set "ABORT="
+set "DLMV=" & set "TDTO=%temp%\%CMDN%-DTO-%random%.txt"
+
+rem Режим "Папка"
+if not defined MODE_FOLDER echo(Обработка списка файлов...& echo(& goto next_file
+rem Если в строке могут быть спецсимволы - не добавлять к ней вторую команду через & ...
+echo(Обработка папки "%FLD%"...
+echo(
+
+rem SKIP_OPT сбрасываем для защиты от одноимённой переменной из внешнего окружения на 1-й итерации
+set "SKIP=0" & set "SKIP_OPT="
+set "FLIST=%temp%\%CMDN%-filelist-%random%.txt"
+dir /b /a-d-h-s >"%FLIST%" 2>nul
+
+
+
+
+
+:next_file
+rem Единая точка получения следующего файла (архитектурный компромисс, НЕ менять на внешний цикл):
+rem - Внешний for ... do call / call :loop <"%FLIST%" нельзя: в длинном скрипте вложенные call + goto сбивают
+rem   буфер чтения cmd.exe и вызывают случайные ошибки "Не найдена метка пакетного файла".
+rem - Внешний VBS/findstr или перезапись %FLIST% на каждой итерации дают дорогие CreateProcess / I/O диска.
+rem - Текущий for /f skip=%SKIP% крутится в кэше ОЗУ без дочерних процессов (~1.5-2 с на 2000 файлов) и 100% стабилен.
+if defined MODE_FOLDER goto read_flist
+
+rem В режиме "Файлы" проверяем окончание аргументов до чтения атрибутов
+if "%~1"=="" goto done
+rem %~nx1 безопаснее for /f: раскрывается за один проход без подстановки %VAR% и %%
+set "FN=%~nx1"
+set "ATTR=%~a1"
+
+rem Записываем причину пропуска в переменную - это убирает дублирование одинаковых if
+if /i "%ATTR:~0,1%"=="d" set "SKIP_MSG=папка, пропущен." & goto skip_item
+if not "%ATTR:~3,2%"=="--" set "SKIP_MSG=файл с атрибутом [Скрытый/Системный] - пропущен." & goto skip_item
+
+rem Сохраняем путь текущего файла в переменную до сравнения, чтобы спецсимволы (&, ^) в %~dp1 не ломали if
+set "CUR_FLD=%~dp1"
+if /i not "%CUR_FLD%"=="%FLD%" set "SKIP_MSG=из другой папки - пропущен." & goto skip_item
+goto file_init
+
+:read_flist
+rem eol= отключает комментарий по умолчанию (;), delims= сохраняет пробелы в именах файлов.
+rem Наилучший компромисс в cmd: читает спецсимволы (!, ^, &, пробелы) без искажений и позволяет
+rem выйти через goto на первой же строке, не заворачивая весь основной цикл обработки в скобки for.
+for /f "usebackq %SKIP_OPT%delims= eol=" %%A in ("%FLIST%") do set "FN=%%A" & goto flist_advance
+goto done
+
+:flist_advance
+set /a SKIP+=1
+set "SKIP_OPT=skip=%SKIP% "
+
+
+
+
+
+:file_init
+rem Единый разбор базового имени и расширения для обоих режимов
+rem (for /f безопасен для спецсимволов в имени;
+rem кавычки вокруг %%~nI экранируют &, пробелы и скобки в конструкции set & set).
+for /f "delims=" %%I in ("%FN%") do set "BASE=%%~nI" & set "EXT=%%~xI"
+
+rem Сбрасываем флаги файла до ветвления по расширению, чтобы не-JPG файлы
+rem (которые минуют :chk_exif) не унаследовали значения от предыдущего файла.
+set "IS_JPG=" & set "DTO=" & set "NEED_EXIF=" & set "EXIF_WRITTEN="
+set "NAME_Y=" & set "NAME_HH="
+
+if /i "%EXT%"==".jpg" set "IS_JPG=1" & goto chk_exif
+if /i "%EXT%"==".jpeg" set "IS_JPG=1" & goto chk_exif
+
+rem Пропускаем служебные файлы
+set "SKIP_MSG=файл с расширением %EXT% - пропущен."
+if /i "%EXT%"==".db" goto skip_item
+if /i "%EXT%"==".ini" goto skip_item
+if /i "%EXT%"==".txt" goto skip_item
+rem Пропускаем файлы без расширения и служебные dotfiles (где имя до точки пустое, например .nomedia)
+if not defined EXT set "SKIP_MSG=файл без расширения - пропущен." & goto skip_item
+if not defined BASE set "SKIP_MSG=файл с расширением, но без имени (например .nomedia) - пропущен." & goto skip_item
+goto choose_date
+
+
+
+
+:chk_exif
+rem === Блок обработки EXIF и XMP ===
+rem Читаем оба тега за один запуск exiv2.exe: set /p заберёт первую строку (EXIF, если есть, иначе XMP).
+rem Игнорируем: экзотический случай битого EXIF (напр. 0000:00:00) при одновременном наличии валидного XMP.
+set "DT_STR="
+"%EX%" -q -g Exif.Photo.DateTimeOriginal -g Xmp.xmp.CreateDate -Pv "%FN%" >"%TDTO%"
+set /p "DT_STR=" <"%TDTO%"
+rem Быстрый отсев пустого/короткого вывода (< 19 символов) без вызова :chk_dt
+if "%DT_STR:~18,1%"=="" goto choose_date
+rem Самый частый путь (EXIF с ':' на 5-й позиции) идёт линейно; редкий XMP ('-') переключает режим проверки
+set "DT_MODE=FULL"
+if "%DT_STR:~4,1%"=="-" set "DT_MODE=XMP"
+
+call :chk_dt %DT_MODE%
+if not defined RANGE_VALID goto choose_date
+set "DTO=1"
+if "%DT_MODE%"=="XMP" set "NEED_EXIF=1" & echo(Найден XMP DTO - записываем его в EXIF DTO.
+
+
+
+
+
+:choose_date
+rem Целевые Y, M, D, HH, MM, SS из EXIF (если валиден) уже установлены выше через :chk_dt.
+
+rem Единый блок нормализации BASE и извлечения даты/времени из имени файла.
+rem Сюда попадают как файлы с валидным EXIF (DTO задан), так и остальные (DTO пуст).
+
+rem === СПЕЦСИМВОЛЫ В ИМЕНАХ ФАЙЛОВ (NTFS / CMD) ===
+rem - Запрещены Windows/NTFS (\ / : * ? " < > |) -> в именах файлов невозможны.
+rem - Разрешены в NTFS (включая пробелы в любом месте, напр. "имя .jpg") и безопасны в скрипте:
+rem   * скобки (), !, %, &, ^, =, +, -, # @ $ ~ , ; и пробелы работают без искажений
+rem     (в коде нет блоков if(...) с подстановками и DelayedExpansion,
+rem      а FN в VBS передаётся через Environment);
+rem   * любые не-цифры (включая '=', '&', '%', '+', '-', пробелы) на месте даты/времени
+rem     отсекаются линейной посимвольной проверкой "0".."9" до вызова set /a:
+rem     такой фрагмент уходит в хвост имени, а дата/время берутся из EXIF или DLM.
+
+rem Быстрый выход для коротких имён (< 4 символов префикс невозможен, < 8 символов невозможна дата)
+if "%BASE:~7,1%"=="" goto name_parse_done
+
+rem Для имён, начинающихся с 1 или 2 (уже переименованные фото и файлы с датой в начале),
+rem сразу переходим к разбору даты (длина >= 8 уже проверена выше).
+if "%BASE:~0,1%"=="1" goto chk_date_sep
+if "%BASE:~0,1%"=="2" goto chk_date_sep
+
+rem Удаляем 3-буквенный префикс (IMG/VID/DSC с _ или -) из начала имени.
+rem Игнорируем: редкие/длинные префиксы (PIC_, photo_, video_ и т.п.).
+rem Проверяем разделитель раньше текста префикса: это сразу отсекает имена без разделителя.
+if "%BASE:~3,1%"=="_" goto chk_pfx3
+if "%BASE:~3,1%"=="-" goto chk_pfx3
+goto name_parse_done
+
+:chk_pfx3
+rem Для IMG/VID допускаем оба разделителя (_ с камер и - из WhatsApp), для DSC только _
+if /i "%BASE:~0,3%"=="IMG" set "BASE=%BASE:~4%" & goto chk_date_after_pfx
+if /i "%BASE:~0,3%"=="VID" set "BASE=%BASE:~4%" & goto chk_date_after_pfx
+if /i "%BASE:~0,4%"=="DSC_" set "BASE=%BASE:~4%" & goto chk_date_after_pfx
+goto name_parse_done
+
+
+:chk_date_after_pfx
+rem После отрезания префикса (напр. IMG_0110_noDTO -> 0110_noDTO) проверяем длину >= 8 и 1-ю цифру года
+if "%BASE:~7,1%"=="" goto name_parse_done
+if "%BASE:~0,1%"=="1" goto chk_date_sep
+if "%BASE:~0,1%"=="2" goto chk_date_sep
+goto name_parse_done
+
+:chk_date_sep
+rem Направляющая проверка разделителя: сырые файлы с камер/мессенджеров (YYYYMMDD...)
+rem идут дальше линейно без лишних goto и set.
+rem Игнорируем: даты с разделителями "_" (2023_05_12),
+rem точками (2023.05.12) или смешанными разделителями.
+if "%BASE:~4,1%"=="-" goto check_date_dash
+
+rem Проверяем слитную дату YYYYMMDD в начале имени (длина >= 8 символов) и приводим к YYYY-MM-DD.
+set "DT_STR=%BASE:~0,4%-%BASE:~4,2%-%BASE:~6,2%"
+call :chk_dt DATE
+if not defined RANGE_VALID goto name_parse_done
+set "NAME_Y=1" & set "BASE=%DT_STR%%BASE:~8%"
+goto date_name_ok
+
+:check_date_dash
+if not "%BASE:~7,1%"=="-" goto name_parse_done
+set "DT_STR=%BASE:~0,4%-%BASE:~5,2%-%BASE:~8,2%"
+call :chk_dt DATE
+if not defined RANGE_VALID goto name_parse_done
+set "NAME_Y=1" & set "BASE=%DT_STR%%BASE:~10%"
+
+:date_name_ok
+rem Дата валидна (индексы 0..9). Проверяем хвост длиной >= 7 символов ("_ЧЧММСС").
+rem Игнорируем: пробел или дефис после даты ("2022-01-01 120000", "2022-01-01-фото"),
+rem двойные разделители ("2022-01-01 - фото") и время с разделителями ("ЧЧ-ММ-СС" / "ЧЧ_ММ_СС").
+if "%BASE:~16,1%"=="" goto name_parse_done
+if not "%BASE:~10,1%"=="_" goto name_parse_done
+
+rem Посимвольный отсев 6 цифр времени до call :chk_dt
+rem (отсекает _WA0001, _P1040166, _Фото и т.п.)
+if "%BASE:~11,1%" LSS "0" goto name_parse_done
+if "%BASE:~11,1%" GTR "2" goto name_parse_done
+if "%BASE:~12,1%" LSS "0" goto name_parse_done
+if "%BASE:~12,1%" GTR "9" goto name_parse_done
+if "%BASE:~13,1%" LSS "0" goto name_parse_done
+if "%BASE:~13,1%" GTR "5" goto name_parse_done
+if "%BASE:~14,1%" LSS "0" goto name_parse_done
+if "%BASE:~14,1%" GTR "9" goto name_parse_done
+if "%BASE:~15,1%" LSS "0" goto name_parse_done
+if "%BASE:~15,1%" GTR "5" goto name_parse_done
+if "%BASE:~16,1%" LSS "0" goto name_parse_done
+if "%BASE:~16,1%" GTR "9" goto name_parse_done
+
+rem Все 6 цифр уже проверены на диапазоны 0..2, 0..9, 0..5, 0..9, 0..5, 0..9;
+rem для часов 00..19 вторая цифра гарантированно валидна, отсекаем только 24..29.
+if not "%BASE:~11,1%"=="2" goto time_parse_ok
+if "%BASE:~12,1%" GTR "3" goto name_parse_done
+
+:time_parse_ok
+if not defined DTO set "HH=%BASE:~11,2%" & set "MM=%BASE:~13,2%" & set "SS=%BASE:~15,2%"
+set "NAME_HH=1"
+
+:name_parse_done
+rem Если для JPG был найден валидный EXIF.DateTimeOriginal - целевые Y..SS уже готовы, идём в финал
+if defined DTO goto build_name
+
+rem === Единый расчёт предлагаемой даты (имя(дата+время) > имя(дата)+DLM > DLM) ===
+rem VBS (cscript) запускаем только если:
+rem 1) в имени нет времени (DLM нужен для расчёта целевой даты);
+rem 2) это JPG в интерактивном режиме без DTOALL (DLM нужен для справки в меню [a/w/m/q]).
+if not defined NAME_HH goto need_dlm_yes
+if not defined IS_JPG goto skip_dlm
+if defined DTOALL goto skip_dlm
+
+:need_dlm_yes
+if defined DLMV goto run_dlm
 
 rem Создаём один раз VBS-код для запроса DLM в отдельные переменные, способом не зависящим от локали
 rem Формат выдачи VBS - ГГГГ ММ ДД ЧЧ ММ СС
+rem Читаем глобальную переменную FN напрямую чтобы не передавать FN со спецсимволами в строку for
+rem Читаем FN через коллекцию Environment("PROCESS"), чтобы символы %% в имени файла не раскрывались как переменные
 set "DLMV=%temp%\%CMDN%-dlm-%random%%random%.vbs"
 >"%DLMV%"  echo(With CreateObject("Scripting.FileSystemObject")
->>"%DLMV%" echo(Set f=.GetFile(WScript.Arguments.Item(0)):dt=f.DateLastModified
+>>"%DLMV%" echo(fn=CreateObject("WScript.Shell").Environment("PROCESS")("FN")
+>>"%DLMV%" echo(Set f=.GetFile(fn):dt=f.DateLastModified
 >>"%DLMV%" echo(Y=Year(dt):M=Right("0"^&Month(dt),2):D=Right("0"^&Day(dt),2)
 >>"%DLMV%" echo(H=Right("0"^&Hour(dt),2):N=Right("0"^&Minute(dt),2):S=Right("0"^&Second(dt),2)
 >>"%DLMV%" echo(WScript.Echo Y^&" "^&M^&" "^&D^&" "^&H^&" "^&N^&" "^&S:End With
 
-rem Глобальные счётчики - CNT=переименовано, CNTALL=всего, CNTT=EXIF записано
-rem DTOALL - флаг диалога с юзером "записать DTO во все последующие файлы без DTO"
-set "CNT=0" & set "CNTALL=0" & set "CNTT=0" & set "DTOALL="
-
-rem Определение режима работы - 'папка' или 'файлы'
-set "ATTR=%~a1"
-if /i "%ATTR:~0,1%"=="d" goto mode_folder
-
-rem Режим работы - Список файлов
-set "FLD=%~dp1"
-pushd "%FLD%"
-echo(Обработка списка файлов...
-echo(
-
-rem Цикл работы по файлам
-:loop
-if "%~1"=="" goto done
-rem Если среди файлов встретится папка - пропускаем её
-set "ATTR=%~a1"
-if /i "%ATTR:~0,1%"=="d" goto next
-set "FN=%~nx1"
-call :process_file
-:next
-shift
-goto loop
-
-rem Режим работы - Папка
-:mode_folder
-pushd "%~f1"
-echo(Обработка папки "%~f1"...
-echo(
-rem Обработка файлов в папке (папок среди них быть не может - это исключает dir /a-d)
-for /f "delims=" %%i in ('dir /b /a-d') do (
-    set "FN=%%i"
-    call :process_file    
+:run_dlm
+rem Сбрасываем Y_DLM до VBS: если FSO.GetFile упадет (путь > 260 символов), старая дата не утечёт в следующий файл
+set "Y_DLM="
+rem Получение DateLastModified через VBS независимо от системной локали (FN читается из окружения)
+rem FN читается из окружения, напрямую в VBS, исключая искажение спецсимволов (%, &, пробелы).
+for /f "tokens=1-6" %%a in ('cscript //nologo "%DLMV%"') do (
+    set "Y_DLM=%%a" & set "M_DLM=%%b" & set "D_DLM=%%c"
+    set "HH_DLM=%%d" & set "MM_DLM=%%e" & set "SS_DLM=%%f"
 )
-
-:done
-popd
-if exist "%DLMV%" del "%DLMV%"
-set "TXT_ALL="
-set "TXT_DTO="
-echo(
-echo(--- Готово ---
-if %CNT% GTR 0 set "TXT_ALL=Переименовано файлов: %CNT% из %CNTALL%"
-if %CNTT% GTR 0 set "TXT_DTO=Добавлено EXIF-дат в файлы: %CNTT%"
-if %CNT% GTR 0 echo(%TXT_ALL%
-if %CNTT% GTR 0 echo(%TXT_DTO%
-set "HF=%temp%\%CMDN%-hlp-%random%%random%.txt"
-set "VB=%temp%\%CMDN%-hlp-%random%%random%.vbs"
->"%HF%" echo(%VRS%
->>"%HF%" echo(%CMDN% закончил работу.
->>"%HF%" echo(
->>"%HF%" echo(%TXT_ALL%
->>"%HF%" echo(
->>"%HF%" echo(%TXT_DTO%
->"%VB%" echo(With CreateObject("ADODB.Stream"):.Type=2:.Charset="cp866"
->>"%VB%" echo(.Open:.LoadFromFile"%HF%":MsgBox .ReadText,,"%CMDN%":.Close:End With
-cscript //nologo "%VB%"
-del "%VB%" & del "%HF%"
-pause
-exit /b
-rem === ОКОНЧАНИЕ РАБОТЫ И ВЫХОД ===
-
-
-
-
-rem === ПОДПРОГРАММЫ ===
-:process_file
-rem Обнуление переменных
-set "BASE=" & set "EXT=" & set "DTO="
-set "Y=" & set "M=" & set "D=" & set "HH=" & set "MM=" & set "SS="
-set "NAME_Y=" & set "NAME_M=" & set "NAME_D=" & set "NAME_HH=" & set "NAME_MM=" & set "NAME_SS="
-set "Y_DLM=" & set "M_DLM=" & set "D_DLM=" & set "HH_DLM=" & set "MM_DLM=" & set "SS_DLM="
-set "JPG_MATCH=" & set "DTO_COMP=" & set "DTO_DATE="
-
-for %%f in ("%FN%") do (
-    set "BASE=%%~nf"
-    set "EXT=%%~xf"
-)
-
-if "%EXT%"=="" exit /b
-
-set /a CNTALL+=1
-
-rem Используем флаг, т.к. он будет нужен ещё несколько раз
-set "ISJPG="
-if /i "%EXT%"==".jpg" set "ISJPG=1"
-if /i "%EXT%"==".jpeg" set "ISJPG=1"
-if not defined ISJPG goto choose_date
-
-rem === Блок обработки EXIF ===
-rem Для JPEG пробуем извлечь EXIF...
-rem 1. Читаем EXIF.DateTimeOriginal
-rem 2. Если нет - идём в choose_date
-rem 3. Если есть - сравниваем с датой из имени
-rem 4. Если не совпадает - переименовываем
-rem 5. Если совпадает - оставляем
-rem Пытаемся использовать EXIF.DateTimeOriginal как приоритетный источник
-rem Извлекаем EXIF DTO с помощью exiv2
-set "TDTO=%temp%\%CMDN%-dto-%random%%random%.txt"
-"%EX%" -q -g Exif.Photo.DateTimeOriginal -Pv "%FN%" >"%TDTO%"
-set /p "DTO=" <"%TDTO%"
-if exist "%TDTO%" del "%TDTO%"
-
-if not defined DTO goto choose_date
-
-rem Извлекаем дату из EXIF в отдельные переменные
-rem DTO имеет приоритет над именем - если совпадает, файл пропускается
-rem Формат EXIF DateTimeOriginal - "YYYY:MM:DD HH:MM:SS" (именно двоеточия в дате, не дефисы -
-rem но т.к. разделитель везде 1 символ, смещения не отличаются от "YYYY-MM-DD ...")
-set "Y=%DTO:~0,4%" & set "M=%DTO:~5,2%" & set "D=%DTO:~8,2%"
-set "HH=%DTO:~11,2%" & set "MM=%DTO:~14,2%" & set "SS=%DTO:~17,2%"
-
-rem Проверка корректности EXIF-даты. Если дата невалидна - используем DLM
-rem Битые EXIF: 0000:00:00, 2023:00:45, 9999:99:99 - отбрасываем, используем имя или DLM
-call :validate_date_range
-if not defined RANGE_VALID goto choose_date
-
-set "DTO_COMP=%Y%-%M%-%D% %HH%:%MM%:%SS%"
-set "DTO_DATE=%Y%-%M%-%D%"
-call :try_name_date
-
-rem Проверка - совпадает ли полная дата и время с EXIF и форматом маски
-call :check_jpg_match full
-if defined JPG_MATCH goto file_skip
-
-rem Проверка - совпадает ли только дата без времени и формат
-call :check_jpg_match date
-if defined JPG_MATCH goto file_skip
-
-rem Ничего не совпадает - переходим к переименованию
-goto build_name
-
-:choose_date
-rem Источники по приоритету - имя, DLM
-rem Извлекаем дату и время из имени
-call :try_name_date
-
-rem --- Не-JPG сразу используют обычный источник даты (имя или DLM), без диалога ---
-if not defined ISJPG (
-    call :apply_suggested_date
-    goto build_name
-)
-
-rem --- JPG - DTOALL-автопуть (после [a] на предыдущем файле) ---
-rem Устанавливается в [a], но EXIF реально пишется только здесь и в handle_a_choice
-if not defined DTOALL goto check_jpg_dto_known
-if defined DTO goto check_jpg_dto_known
-call :apply_suggested_date
-call :do_write
-goto build_name
-
-rem --- JPG без автопути - если в имени есть полная дата+время - используем её без диалога ---
-:check_jpg_dto_known
-if not defined DTO goto ask_user
-if not defined NAME_Y goto ask_user
-if not defined NAME_HH goto ask_user
-call :use_name_full
-goto build_name
-
-
-
-
-:validate_date_range
-rem CMD трактует "08"/"09" как восьмеричные и обрубает разбор до "0".
-rem Чтобы обойти - приписываем 100/10000 спереди, затем берём остаток от деления (%%).
-rem В CMD %% - это "остаток от ЦЕЛОЧИСЛЕННОГО деления" (только целые, без дробей!).
-rem Пример: 10008 / 100 = 100 раз по 100 = 10000, остаток = 8 -> получаем число 8.
-rem Так мы убираем ведущий ноль через SET /A.
-set "RANGE_VALID=1"
-if "%Y%"=="" (set "RANGE_VALID=" & exit /b)
-if "%M%"=="" (set "RANGE_VALID=" & exit /b)
-if "%D%"=="" (set "RANGE_VALID=" & exit /b)
-
-set /a Y_CHK=10000%Y% %% 10000
-set /a M_CHK=100%M% %% 100
-set /a D_CHK=100%D% %% 100
-
-if %Y_CHK% LSS 1900 set "RANGE_VALID="
-if %Y_CHK% GTR 2100 set "RANGE_VALID="
-if %M_CHK% LSS 1 set "RANGE_VALID="
-if %M% GTR 12 set "RANGE_VALID="
-if %D_CHK% LSS 1 set "RANGE_VALID="
-if %D% GTR 31 set "RANGE_VALID="
-if %HH% GTR 23 set "RANGE_VALID="
-if %MM% GTR 59 set "RANGE_VALID="
-if %SS% GTR 59 set "RANGE_VALID="
-exit /b
-
-
-
-
-:try_name_date
-rem Нормализация BASE (приведение к единому формату для извлечения даты).
-rem Норм-1: YYYYMMDD + HHMMSS -> приводим к YYYY-MM-DD_HHMMSS (удаляя мусорные разделители).
-rem Норм-2: YYYY-MM-DDHHMMSS -> приводим к YYYY-MM-DD_HHMMSS.
-rem Это нужно только для парсинга, проверка самого формата будет позже в check_jpg_match
-
-rem Обнуление переменных
-set "DATE_VALID="
-set "TIME_VALID="
-
-rem Удаляем префиксы (регистронезависимо) если имя начинается не с цифры
-if "%BASE:~0,1%" GTR "9" goto do_prefixes
-if "%BASE:~0,1%" LSS "0" goto do_prefixes
-goto skip_prefixes
-:do_prefixes
-if /i "%BASE:IMG_=%" NEQ "%BASE%" set "BASE=%BASE:IMG_=%" & goto skip_prefixes
-if /i "%BASE:VID_=%" NEQ "%BASE%" set "BASE=%BASE:VID_=%" & goto skip_prefixes
-if /i "%BASE:DSC_=%" NEQ "%BASE%" set "BASE=%BASE:DSC_=%" & goto skip_prefixes
-if /i "%BASE:PIC_=%" NEQ "%BASE%" set "BASE=%BASE:PIC_=%" & goto skip_prefixes
-:skip_prefixes
-
-rem Пытаемся извлечь дату и время из имени файла.
-
-rem --- Выполнение Норм-1 ---
-set "TEST=%BASE:~0,8%"
-
-rem Быстрая проверка: первый символ должен быть цифрой, и строка должна быть длиной 8
-if "%TEST:~7,1%"=="" goto check_yyyymmdd_try
-if "%TEST:~0,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~0,1%" LSS "0" goto check_yyyymmdd_try
-
-rem Проверяем остальные символы минимально (только первый символ каждой пары)
-if "%TEST:~1,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~1,1%" LSS "0" goto check_yyyymmdd_try
-if "%TEST:~2,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~2,1%" LSS "0" goto check_yyyymmdd_try
-if "%TEST:~3,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~3,1%" LSS "0" goto check_yyyymmdd_try
-if "%TEST:~4,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~4,1%" LSS "0" goto check_yyyymmdd_try
-if "%TEST:~5,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~5,1%" LSS "0" goto check_yyyymmdd_try
-if "%TEST:~6,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~6,1%" LSS "0" goto check_yyyymmdd_try
-if "%TEST:~7,1%" GTR "9" goto check_yyyymmdd_try
-if "%TEST:~7,1%" LSS "0" goto check_yyyymmdd_try
-
-rem Если после YYYYMMDD ничего нет - не пытаемся вставлять _
-set "REST=%BASE:~8%"
-if not defined REST goto check_yyyymmdd_try
-
-rem Пропускаем пробелы, _, - в начале REST
-set "JUNK=%REST%"
-rem Здесь серия if вместо обратного goto-цикла для обхода бага парсера cmd.
-rem Прыжки назад при вызове из-под цикла for при переполнении буфера cmd-парсера приводят к ошибке "метка не найдена".
-if "%JUNK:~0,1%"==" " set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="_" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="-" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"==" " set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="_" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="-" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"==" " set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="_" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="-" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"==" " set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="_" set "JUNK=%JUNK:~1%"
-if "%JUNK:~0,1%"=="-" set "JUNK=%JUNK:~1%"
-if not defined JUNK goto check_yyyymmdd_try
-
-rem Проверяем, начинается ли остаток с 6 цифр
-set "HMSCAND=%JUNK:~0,6%"
-if "%HMSCAND:~5,1%"=="" goto check_yyyymmdd_try
-if "%HMSCAND:~0,1%" GTR "9" goto check_yyyymmdd_try
-if "%HMSCAND:~0,1%" LSS "0" goto check_yyyymmdd_try
-
-rem Всё ок - вставляем _ после YYYYMMDD, но очищаем REST от начальных пробелов/символов
-set "CLEAN_REST=%REST%"
-rem Здесь серия if вместо обратного goto-цикла для обхода бага парсера cmd.
-rem Прыжки назад при вызове из-под цикла for при переполнении буфера cmd-парсера приводят к ошибке "метка не найдена".
-if "%CLEAN_REST:~0,1%"==" " set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="_" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="-" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"==" " set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="_" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="-" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"==" " set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="_" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="-" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"==" " set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="_" set "CLEAN_REST=%CLEAN_REST:~1%"
-if "%CLEAN_REST:~0,1%"=="-" set "CLEAN_REST=%CLEAN_REST:~1%"
-if not defined CLEAN_REST goto after_date_fix_try
-
-rem Преобразуем YYYYMMDD в YYYY-MM-DD и вставляем _ после даты
-set "BASE=%BASE:~0,4%-%BASE:~4,2%-%BASE:~6,2%_%CLEAN_REST%"
-goto after_date_fix_try
-
-rem --- Выполнение Норм-2 ---
-:check_yyyymmdd_try
-set "TEST=%BASE:~0,10%"
-if not defined TEST goto after_date_fix_try
-if not "%TEST:~4,1%"=="-" goto after_date_fix_try
-if not "%TEST:~7,1%"=="-" goto after_date_fix_try
-
-rem Проверяем, что после даты есть как минимум 6 символов
-if "%BASE:~15,1%"=="" goto after_date_fix_try
-
-rem Проверяем, что первые 6 символов после даты - цифры
-set "TIME_CAND=%BASE:~10,6%"
-if "%TIME_CAND:~5,1%"=="" goto after_date_fix_try
-if "%TIME_CAND:~0,1%" GTR "9" goto after_date_fix_try
-if "%TIME_CAND:~0,1%" LSS "0" goto after_date_fix_try
-
-rem Проверяем, что это валидное время (HH:MM:SS)
-set "HH_TMP=%TIME_CAND:~0,2%"
-set "MM_TMP=%TIME_CAND:~2,2%"
-set "SS_TMP=%TIME_CAND:~4,2%"
-
-rem Обход бага CMD с ведущим нулём ("08" и "09"). Подробно см. в validate_date_range
-set /a HH_CHK=100%HH_TMP% %% 100
-set /a MM_CHK=100%MM_TMP% %% 100
-set /a SS_CHK=100%SS_TMP% %% 100
-
-if %HH_CHK% GTR 23 goto after_date_fix_try
-if %MM_CHK% GTR 59 goto after_date_fix_try
-if %SS_CHK% GTR 59 goto after_date_fix_try
-
-rem Всё ок - вставляем _ после даты
-set "BASE=%BASE:~0,10%_%BASE:~10%"
-:after_date_fix_try
-rem --- Вспомогательная метка для перехода из try_name_date ---
-rem Используется только если BASE был изменён в попытке 1 или 2
-rem После нормализации в YYYY-MM-DD_... - извлекаем дату и время
-set "NAME_Y=%BASE:~0,4%"
-set "NAME_M=%BASE:~5,2%"
-set "NAME_D=%BASE:~8,2%"
-call :check_date_format
-rem Обнуляем NAME_* при невалидной дате, иначе мусор вроде "0110"/"no"/"TO"
-rem обманет choose_date и подставит Y=0110 вместо DLM -> битое имя.
-if not defined DATE_VALID (
-    set "NAME_Y="
-    set "NAME_M="
-    set "NAME_D="
-    exit /b
-)
-
-rem Дата валидна - пробуем извлечь время из позиции 11 (после YYYY-MM-DD_) только если это цифра
-set "HMSCAND=%BASE:~11,6%"
-if "%HMSCAND:~5,1%"=="" exit /b
-if "%HMSCAND:~0,1%" GTR "9" exit /b
-if "%HMSCAND:~0,1%" LSS "0" exit /b
-call :check_time_format
-if not defined TIME_VALID exit /b
-
-rem Всё ОК - дата и время валидны
-set "NAME_HH=%HH%" & set "NAME_MM=%MM%" & set "NAME_SS=%SS%"
-exit /b
-
-
-
-
-:check_jpg_match
-rem Проверяем, соответствует ли ИСХОДНОЕ имя файла (с префиксами) маске ГГГГ-ММ-ДД_ЧЧММСС
-rem И совпадает ли дата/время с EXIF. Если ДА - пропускаем.
-rem Если в начале есть IMG_, VID_ и т.д. - имя НЕ соответствует маске - не пропускаем.
-
-rem Проверяем, соответствует ли имя файла EXIF-дате и маске ГГГГ-ММ-ДД_ЧЧММСС - если да, пропускаем
-rem %1 = full (требуется дата+время в имени) или date (достаточно даты)
-if not defined NAME_Y exit /b
-rem Если режим НЕ "full" (т.е. "date") - пропускаем проверку времени
-if /i not "%~1"=="full" goto check_time_skip
-rem В режиме "full" время в имени обязательно
-if not defined NAME_HH exit /b
-:check_time_skip
-
-rem ВАЖНО: эти проверки дублируют часть логики из try_name_date,
-rem но здесь они нужны ТОЛЬКО для подтверждения, что файл уже в целевом формате.
-rem Если не соответствует - не пропускаем, даже если дата совпадает с EXIF.
-rem Используем FN (а не BASE), чтобы префиксы вроде IMG_
-rem ломали проверку формата и заставляли переименовывать файл, даже если дата совпадает с EXIF.
-
-rem Проверка формата даты в имени: YYYY-MM-DD
-set "PART=%FN:~0,10%"
-
-rem Проверяем длину и разделители
-if "%PART:~4,1%" NEQ "-" exit /b
-if "%PART:~7,1%" NEQ "-" exit /b
-
-rem Минимальная проверка: первый символ каждой части - цифра
-rem (остальные символы отсеятся позже в check_date_format, если потребуется)
-if "%PART:~0,1%" GTR "9" exit /b
-if "%PART:~0,1%" LSS "0" exit /b
-if "%PART:~5,1%" GTR "9" exit /b
-if "%PART:~5,1%" LSS "0" exit /b
-if "%PART:~8,1%" GTR "9" exit /b
-if "%PART:~8,1%" LSS "0" exit /b
-
-rem Проверка: после даты - подчёркивание
-set "UNDERSCORE=%FN:~10,1%"
-if not defined UNDERSCORE exit /b
-if not "%UNDERSCORE%"=="_" exit /b
-
-rem Проверка совпадения даты с EXIF
-set "NAME_DATE=%NAME_Y%-%NAME_M%-%NAME_D%"
-if not "%NAME_DATE%"=="%DTO_DATE%" exit /b
-
-rem Если режим "только дата" - совпадение найдено
-if /i "%~1"=="date" (
-    set "JPG_MATCH=1"
-    exit /b
-)
-
-rem Режим "full" - проверяем время
-set "TIME_PART=%FN:~11,6%"
-rem Проверяем длину времени (должно быть 6 символов)
-if "%TIME_PART:~5,1%"=="" exit /b
-
-rem Проверяем, что первый символ времени - цифра
-if "%TIME_PART:~0,1%" GTR "9" exit /b
-if "%TIME_PART:~0,1%" LSS "0" exit /b
-
-rem Проверка совпадения полной даты+времени с EXIF
-set "NAME_COMP=%NAME_Y%-%NAME_M%-%NAME_D% %NAME_HH%:%NAME_MM%:%NAME_SS%"
-if not "%NAME_COMP%"=="%DTO_COMP%" exit /b
-
-rem Полное совпадение
-set "JPG_MATCH=1"
-exit /b
-
-
-
-
-:apply_suggested_date
-rem Выбирает источник даты по приоритету: имя(дата+время) > имя(дата)+DLM > DLM.
-rem Переиспользует те же use_name_full/use_name_date_dlm_time/use_dlm,
-rem что и основной поток (use_name_or_dlm) - логика не дублируется.
-if not defined NAME_Y (
-    call :use_dlm
-    exit /b
-)
-if not defined NAME_HH (
-    call :use_name_date_dlm_time
-    exit /b
-)
-call :use_name_full
-exit /b
-
-
-
-
-:use_name_full
-rem --- Полная дата и время найдены в имени файла - используем их ---
-set "Y=%NAME_Y%" & set "M=%NAME_M%" & set "D=%NAME_D%"
-set "HH=%NAME_HH%" & set "MM=%NAME_MM%" & set "SS=%NAME_SS%"
-exit /b
-
-
-
-
-:use_name_date_dlm_time
-rem --- Дата в имени есть, но времени нет - подставляем время из DLM ---
-rem Пример: 2021-07-04_Photo.txt - Y=2021, M=07, D=04, HH=12, MM=34, SS=56 (из DLM)
-call :get_dlm
-set "Y=%NAME_Y%" & set "M=%NAME_M%" & set "D=%NAME_D%"
+:skip_dlm
+
+rem Если дата или время не найдены в имени, подставляем значения из DLM.
+rem NAME_HH=1 возможен только при NAME_Y=1,
+rem поэтому при наличии времени обе подстановки пропускаются разом.
+if defined NAME_HH goto dlm_applied
+if not defined NAME_Y set "Y=%Y_DLM%" & set "M=%M_DLM%" & set "D=%D_DLM%"
 set "HH=%HH_DLM%" & set "MM=%MM_DLM%" & set "SS=%SS_DLM%"
-exit /b
+:dlm_applied
 
+rem --- Развилка после расчёта даты ---
+rem 1) Не-JPG сразу идут на переименование без показа меню и без записи EXIF
+if not defined IS_JPG goto build_name
+rem 2) JPG без DTO при активном флаге DTOALL [a] - молча пишем вычисленную дату в EXIF
+if defined DTOALL set "NEED_EXIF=1" & goto build_name
 
-
-
-:use_dlm
-rem --- Ни даты, ни времени не найдено в имени - используем полный DLM ---
-rem Пример: Photo_001.jpg - всё из DateLastModified
-call :get_dlm
-set "Y=%Y_DLM%" & set "M=%M_DLM%" & set "D=%D_DLM%"
-set "HH=%HH_DLM%" & set "MM=%MM_DLM%" & set "SS=%SS_DLM%"
-exit /b
-
-
-
-
-:ask_user
-rem --- Формируем строку для отображения пользователю ---
-rem Варианты:
-rem 1. Полная дата и время в имени - берём всё из имени
-rem 2. Только дата в имени - дата из имени, время из DLM
-rem 3. Ничего не извлечено - только DLM
-rem Переменная YMDHMS_NAME используется ТОЛЬКО для вывода, не влияет на переименование
-echo(--- Нет EXIF.DateTimeOriginal (DTO) в "%FN%" ---
+rem 3) JPG без DTO (ни в EXIF, ни в XMP) в интерактивном режиме - показываем меню пользователю
 echo(
-set "YMDHMS_NAME="
-
-rem get_dlm нужен отдельно от диспетчера - use_name_full не трогает Y_DLM,
-rem а строка "Дата изменения файла (DLM)" ниже показывается всегда.
-call :get_dlm
-
-rem Заполняем РЕАЛЬНЫЕ Y/M/D/HH/MM/SS - те же значения уйдут в EXIF при [w]/[a]
-call :apply_suggested_date
+echo(--- [!] Нет DateTimeOriginal (EXIF/XMP) в "%FN%" ---
+:ask_date_ready
+rem Точка сбора для показа меню (сюда же возвращает [q] из ручного ввода).
 set "YMDHMS_NAME=%Y%-%M%-%D% %HH%:%MM%:%SS%"
-echo(Предлагаемая дата-время: %YMDHMS_NAME%
+echo(Предлагаемая дата-время для записи в EXIF и в имя файла: %YMDHMS_NAME%
 echo(Дата изменения файла (DLM): %Y_DLM%-%M_DLM%-%D_DLM% %HH_DLM%:%MM_DLM%:%SS_DLM%
 echo(
 echo([a] - записать предложенное в EXIF для всех JPG без DTO
 echo([w] - записать предложенное в EXIF
 echo([m] - ввести DTO вручную
-echo(Любая другая клавиша - пропустить
-set /p "USRCHOICE=Выбор: "
+echo([q] - выйти из программы
 
-if /i "%USRCHOICE%"=="a" goto handle_a_choice
-if /i "%USRCHOICE%"=="w" (
-    call :do_write
-    goto build_name
-)
-if /i "%USRCHOICE%"=="m" goto manual_input_start
-echo(Отменена запись в EXIF.
-goto file_skip
+:ask_choice
+set "ANS="
+set /p "ANS=Выбор [a/w/m/q]: "
+if not defined ANS goto ask_choice
+set ANS | findstr /r /i /x "ANS=[awmq]" >nul
+if errorlevel 1 goto ask_choice
+if /i "%ANS%"=="w" set "NEED_EXIF=1" & goto build_name
+if /i "%ANS%"=="a" set "DTOALL=1" & set "NEED_EXIF=1" & goto build_name
+if /i "%ANS%"=="m" goto manual_input_start
+set "ABORT=1" & goto done
 
 :manual_input_start
-rem Ручной ввод пользователя
+rem Ручной ввод пользователя: ГГГГММДД ЧЧММСС через пробел ([q] возвращает в меню выбора действий)
 set "MANUAL="
 echo(
-echo(Введите дату ГГГГ-ММ-ДД ЧЧ:ММ:СС или [q] для отмены
+echo(Введите дату ГГГГММДД ЧЧММСС или [q] для возврата в меню
 set /p "MANUAL=Дата: "
-if /i not "%MANUAL%"=="q" goto chk_man
-echo(Отменён ручной ввод.
-goto file_skip
+if not defined MANUAL goto manual_input_start
 
-:chk_man
-rem Проверка формата через временный файл
-set "MAN=%temp%\%CMDN%-man-%random%%random%.tmp"
-echo(%MANUAL%>"%MAN%"
-rem Не отрывать строку findstr от errorlevel
-findstr /r "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$" "%MAN%" >nul
-if %ERRORLEVEL% EQU 1 (
-    echo(
-    echo(Неверный формат. Пример: 2023-12-31 23:59:59
-    echo(
-    goto manual_input_start
-)
-if exist "%MAN%" del "%MAN%"
-
-rem --- Начало обработки ручного ввода ---
-rem Удаляем кавычки и проверяем формат через временный файл
-set "Y=%MANUAL:~0,4%" & set "M=%MANUAL:~5,2%" & set "D=%MANUAL:~8,2%"
-set "HH=%MANUAL:~11,2%" & set "MM=%MANUAL:~14,2%" & set "SS=%MANUAL:~17,2%"
-call :validate_date_range
-if not defined RANGE_VALID (
-    echo(Недопустимые значения даты/времени.
-    echo(
-    goto manual_input_start
-)
-
-rem Ввод успешен и проверен - переходим к записи EXIF и переименованию файла
-call :do_write
-goto build_name
-
-rem --- Обработка юзер-выбора [a] ---
-:handle_a_choice
-rem Проверка флага DTOALL для автоматической обработки (описание см. в начале файла)
-set "DTOALL=1"
-if not defined ISJPG goto skip_a_write
-if defined DTO goto skip_a_write
-call :do_write
-:skip_a_write
-goto build_name
+rem Фильтруем ввод через set + findstr до подстановки %MANUAL% в if,
+rem чтобы спецсимволы (& | < > ^ ( ) ") не обрушили парсер cmd.exe.
+rem Делаем две отдельные переменные для косметики чтобы строка findstr не была слишком длинной в коде
+set "RE_DT=MANUAL=[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"
+set "RE_TM=[0-9][0-9][0-9][0-9][0-9][0-9]"
+set MANUAL | findstr /r /x /c:"MANUAL=[qQ]" /c:"%RE_DT% %RE_TM%" >nul
+if not errorlevel 1 goto manual_fmt_ok
+echo(
+echo(Неверный формат или недопустимые символы. Пример: 20231231 235959
+goto manual_input_start
+:manual_fmt_ok
+if /i "%MANUAL%"=="q" echo(& goto ask_date_ready
+rem Приводим "ГГГГММДД ЧЧММСС" к формату YYYY-MM-DD HH:MM:SS и проверяем календарную сетку через :chk_dt.
+rem При ошибке Y/M/D/HH/MM/SS не меняются (важно при возврате по [q] обратно в меню).
+set "DT_STR=%MANUAL:~0,4%-%MANUAL:~4,2%-%MANUAL:~6,2% %MANUAL:~9,2%:%MANUAL:~11,2%:%MANUAL:~13,2%"
+call :chk_dt MANUAL
+if defined RANGE_VALID goto manual_range_ok
+echo(
+echo(Недопустимые значения даты или времени. Пример: 20231231 235959
+echo(
+goto manual_input_start
+:manual_range_ok
+set "NEED_EXIF=1"
 
 
-
-
-:do_write
-echo(Записываем DateTimeOriginal=%Y%-%M%-%D% %HH%:%MM%:%SS% в %FN%
-"%EX%" -M"set Exif.Photo.DateTimeOriginal %Y%-%M%-%D% %HH%:%MM%:%SS%" "%FN%"
-set /a CNTT+=1
-exit /b
 
 
 
 
 :build_name
+rem Единый финал переименования. На входе гарантированно валидные Y, M, D, HH, MM, SS.
+rem Если установлен NEED_EXIF=1, перед переименованием пропишет DateTimeOriginal в файл.
+
+rem --- Запись EXIF при необходимости (выполняется линейно
+rem для защиты буфера парсера cmd от вложенных call) ---
+rem По стандарту EXIF в дате должны быть двоеточия, а не дефисы
+if not defined NEED_EXIF goto skip_exif_write
+set "EXIF_DT=%Y%:%M%:%D% %HH%:%MM%:%SS%"
+echo(Записываем DateTimeOriginal=%EXIF_DT% в "%FN%"
+echo(
+"%EX%" -M"set Exif.Photo.DateTimeOriginal %EXIF_DT%" "%FN%"
+if not errorlevel 1 set /a CNTEXIF+=1 & set "EXIF_WRITTEN=1" & goto skip_exif_write
+echo(ОШИБКА: не удалось записать EXIF в "%FN%" (возможно, файл только для чтения). Переименование отменено.
+echo(
+set /a CNTSKIP+=1
+goto end_file
+:skip_exif_write
+
 rem --- Формирование YMDHMS ---
 rem К этому моменту Y, M, D, HH, MM, SS гарантированно валидны:
-rem  - из EXIF (с проверкой диапазонов)
-rem  - из имени (через check_date_format и check_time_format )
-rem  - из DLM (через VBS)
+rem  - из EXIF (через :chk_dt)
+rem  - из имени (через линейную проверку в :choose_date / :check_date_seps / :date_name_ok)
+rem  - из DLM (через cscript + %DLMV% в :name_parse_done)
 set "YMDHMS=%Y%-%M%-%D%_%HH%%MM%%SS%"
 
-rem Убираем задублированную дату из BASE - подробности в :dedup_date
-call :dedup_date
-if "%BASE:~0,6%"=="%HH%%MM%%SS%" set "BASE=%BASE:~6%"
-
-rem Если BASE пуст - не добавляем _
-if not defined BASE (
-    set "NAMEBASE=%YMDHMS%"
-    goto after_base
-)
-
-rem Обработка первого символа BASE: только одна ветка срабатывает
-if "%BASE:~0,1%"=="_" goto plain_base
-if "%BASE:~0,1%"==" " (
-    set "BASE=_%BASE:~1%"
-    goto plain_base
-)
-if "%BASE:~0,1%"=="-" (
-    set "BASE=_%BASE:~1%"
-    goto plain_base
-)
-rem По умолчанию - добавляем _ между датой и именем
-set "NAMEBASE=%YMDHMS%_%BASE%"
-goto after_base
-:plain_base
-set "NAMEBASE=%YMDHMS%%BASE%"
-:after_base
+rem Убираем старую дату (10 символов) и при наличии - разделитель "_" + 6 символов времени.
+rem Если времени не было, ведущий "_" после даты уберётся ниже единым блоком очистки B1.
+if not defined NAME_Y goto dedup_done
+set "BASE=%BASE:~10%"
+if defined NAME_HH set "BASE=%BASE:~7%"
+:dedup_done
+rem Если BASE не пуст - убираем один ведущий разделитель (пробел, - или _) и склеиваем с YMDHMS
+rem (двойные разделители вида "2022-01-01 - фото" не поддерживаются).
+set "NAMEBASE=%YMDHMS%"
+if not defined BASE goto namebase_ready
+if "%BASE:~0,1%"=="_" set "BASE=%BASE:~1%" & goto join_namebase
+if "%BASE:~0,1%"=="-" set "BASE=%BASE:~1%" & goto join_namebase
+if "%BASE:~0,1%"==" " set "BASE=%BASE:~1%"
+:join_namebase
+if defined BASE set "NAMEBASE=%YMDHMS%_%BASE%"
+:namebase_ready
 
 rem Если имя не изменилось - пропускаем
 set "FINALNAME=%NAMEBASE%%EXT%"
@@ -686,83 +446,179 @@ if /i "%FINALNAME%"=="%FN%" goto file_skip
 if not exist "%FINALNAME%" goto do_rename
 
 rem Если имя занято - ищем _1, _2 и т.д. до свободного
-set "I=1"
+set "I=0"
 :conflict_loop
+set /a I+=1
 set "FINALNAME=%NAMEBASE%_%I%%EXT%"
-if exist "%FINALNAME%" (
-    set /a I+=1
-    goto conflict_loop
-)
+if exist "%FINALNAME%" goto conflict_loop
 
 :do_rename
 ren "%FN%" "%FINALNAME%"
-echo(%FN% -^> %FINALNAME%
+if not errorlevel 1 goto rename_ok
+set "REN_ERR=ОШИБКА переименования"
+if defined EXIF_WRITTEN set "REN_ERR=EXIF записан, но ОШИБКА переименования"
+echo(%REN_ERR% "%FN%" в "%FINALNAME%" (файл занят или путь длиннее 260 символов)
+set /a CNTSKIP+=1
+goto end_file
+:rename_ok
+echo("%FN%" -^> "%FINALNAME%"
 set /a CNT+=1
-exit /b
+goto end_file
 
-
-
-
-:dedup_date
-rem Убираем задублированную дату из начала BASE.
-rem Если сразу после даты идёт НАСТОЯЩИЙ разделитель (_, пробел, -) - убираем и его
-rem (было "ДАТА_остаток" - именно так выглядит BASE после try_name_date в норме).
-rem Если разделителя там нет (try_name_date распознал только дату, а время в имени
-rem было невалидным - Норм-2 не вставляла "_") - убираем ТОЛЬКО дату,
-rem не трогая первый символ остатка. Раньше здесь терялась цифра
-rem (пример: "2022-08-047747245.jpg" -> "747245" вместо "7747245").
-if not "%BASE:~0,10%"=="%Y%-%M%-%D%" exit /b
-if "%BASE:~10,1%"=="_" set "BASE=%BASE:~11%" & exit /b
-if "%BASE:~10,1%"==" " set "BASE=%BASE:~11%" & exit /b
-if "%BASE:~10,1%"=="-" set "BASE=%BASE:~11%" & exit /b
-set "BASE=%BASE:~10%"
-exit /b
-
-
-
-
-:get_dlm
-rem Извлечение DateLastModified через VBS, независимо от локали ОС
-rem Проверяем задан ли уже год - это защита от повторного вызова VBS
-if defined Y_DLM exit /b
-for /f "tokens=1-6" %%a in ('cscript //nologo "%DLMV%" "%FN%"') do (
-    set "Y_DLM=%%a"
-    set "M_DLM=%%b"
-    set "D_DLM=%%c"
-    set "HH_DLM=%%d"
-    set "MM_DLM=%%e"
-    set "SS_DLM=%%f"
-)
-exit /b
 
 
 
 
 :file_skip
-rem Единая точка выхода для всех случаев пропуска файла
-echo(%FN% - пропущен, переименование не требуется.
+rem Единая точка перехода к следующему файлу при пропуске переименования.
+rem Если EXIF уже обновлён (из XMP или вручную), файл не считается пропущенным в статистике.
+if defined EXIF_WRITTEN goto file_exif_only_ok
+echo("%FN%" - пропущен, переименование не требуется.
+set /a CNTSKIP+=1
+goto end_file
+
+:file_exif_only_ok
+echo("%FN%" - EXIF обновлён, переименование не требуется.
+goto end_file
+
+:skip_item
+echo("%FN%" - %SKIP_MSG%
+set /a CNTSKIP+=1
+goto end_file
+
+:end_file
+if not defined MODE_FOLDER shift
+goto next_file
+
+
+
+
+
+:done
+rem === ОКОНЧАНИЕ РАБОТЫ И ОЧИСТКА ===
+popd
+if defined DLMV del /f /q "%DLMV%"
+if defined TDTO del /f /q "%TDTO%"
+if defined MODE_FOLDER del /f /q "%FLIST%"
+rem Всегда формируем итоговую строку статистики (даже при CNT=0, если были пропуски или только запись EXIF)
+set "TXT_ALL=Переименовано файлов: %CNT%"
+set "TXT_HDR=--- Готово ---"
+set "TXT_END=закончил работу."
+if defined ABORT set "TXT_HDR=--- Прервано пользователем. ---" & set "TXT_END=%CMDN% прерван пользователем."
+echo(
+echo(%TXT_HDR%
+echo(%TXT_ALL%
+set "HF=%temp%\%CMDN%-hlp-%random%.txt"
+set "VB=%temp%\%CMDN%-hlp-%random%.vbs"
+>"%HF%" echo(%VRS%
+>>"%HF%" echo(%TXT_END%
+>>"%HF%" echo(
+>>"%HF%" echo(%TXT_ALL%
+if %CNTSKIP% EQU 0 goto skip_txtcntskip
+set "TXT_SKIP=Пропущено файлов/папок: %CNTSKIP%"
+echo(%TXT_SKIP%
+>>"%HF%" echo(%TXT_SKIP%
+:skip_txtcntskip
+if %CNTEXIF% EQU 0 goto skip_txtcntdto
+set "TXT_DTO=Добавлено EXIF-дат в файлы: %CNTEXIF%"
+echo(%TXT_DTO%
+>>"%HF%" echo(%TXT_DTO%
+:skip_txtcntdto
+rem Используем ADODB.Stream вместо FSO, т.к. echo пишет в OEM-кодировке (cp866), а FSO читает как ANSI (cp1251)
+>"%VB%" echo(With CreateObject("ADODB.Stream"):.Type=2:.Charset="cp866"
+>>"%VB%" echo(.Open:.LoadFromFile"%HF%":MsgBox .ReadText,,"%CMDN%":.Close:End With
+cscript //nologo "%VB%"
+del /f /q "%VB%" "%HF%"
+pause
 exit /b
 
 
 
 
-:check_date_format
-rem Проверяем, что первые символы - цифры (минимальная защита)
-if "%NAME_Y:~0,1%" GTR "9" exit /b
-if "%NAME_Y:~0,1%" LSS "0" exit /b
-if "%NAME_M:~0,1%" GTR "9" exit /b
-if "%NAME_M:~0,1%" LSS "0" exit /b
-if "%NAME_D:~0,1%" GTR "9" exit /b
-if "%NAME_D:~0,1%" LSS "0" exit /b
+rem ============================================================================
+rem === ПОДПРОГРАММЫ ===
+rem ============================================================================
 
-set "Y_CHK=" & set "M_CHK=" & set "D_CHK="
+:chk_dt
+rem --- Универсальная проверка даты или даты+времени ---
+rem Параметр %~1 (в порядке частоты вызовов):
+rem   FULL   - проверка EXIF даты+времени в DT_STR (19 символов: "YYYY:MM:DD HH:MM:SS")
+rem   XMP    - проверка XMP ISO 8601 в DT_STR (от 19 символов: "YYYY-MM-DDTHH:MM:SS[+TZ]")
+rem   DATE   - проверка только даты в DT_STR (10 символов: "YYYY-MM-DD")
+rem   MANUAL - проверка даты+времени в DT_STR (19 символов: "YYYY-MM-DD HH:MM:SS")
+rem Вход: DT_STR.
+rem Выход: RANGE_VALID=1 и отформатированные Y, M, D и/или HH, MM, SS.
+rem Сбрасываем RANGE_VALID на входе из-за множества ранних exit /b.
+set "RANGE_VALID="
 
-rem Обход бага CMD с ведущим нулём ("08" и "09"). Подробно см. в validate_date_range
-set /a Y_CHK=10000%NAME_Y% %% 10000
-set /a M_CHK=100%NAME_M% %% 100
-set /a D_CHK=100%NAME_D% %% 100
+rem Самый частый путь (FULL для всех JPG с EXIF) идёт линейно сверху без лишних goto
+if /i not "%~1"=="FULL" goto chk_dt_not_full
 
-rem Минимальный и максимальный год
+rem Быстрый отсев битых/нулевых EXIF ("0000:00:00 00:00:00", пустых или со смещением часового пояса)
+if "%DT_STR:~18,1%"=="" exit /b
+if not "%DT_STR:~19,1%"=="" exit /b
+if not "%DT_STR:~4,1%"==":" exit /b
+if not "%DT_STR:~7,1%"==":" exit /b
+if not "%DT_STR:~10,1%"==" " exit /b
+if not "%DT_STR:~13,1%"==":" exit /b
+if not "%DT_STR:~16,1%"==":" exit /b
+set "Y_STR=%DT_STR:~0,4%" & set "M_STR=%DT_STR:~5,2%" & set "D_STR=%DT_STR:~8,2%"
+set "HH_STR=%DT_STR:~11,2%" & set "MM_STR=%DT_STR:~14,2%" & set "SS_STR=%DT_STR:~17,2%"
+goto chk_dt_verify_14
+
+:chk_dt_not_full
+rem Ветки DATE, XMP и MANUAL: разделитель даты всегда "-"
+if "%DT_STR:~9,1%"=="" exit /b
+if not "%DT_STR:~4,1%"=="-" exit /b
+if not "%DT_STR:~7,1%"=="-" exit /b
+set "Y_STR=%DT_STR:~0,4%" & set "M_STR=%DT_STR:~5,2%" & set "D_STR=%DT_STR:~8,2%"
+
+if /i "%~1"=="XMP" goto chk_dt_xmp_hdr
+if /i not "%~1"=="DATE" goto chk_dt_manual_hdr
+if not "%DT_STR:~10,1%"=="" exit /b
+goto chk_dt_digits_date
+
+:chk_dt_xmp_hdr
+rem Ветка XMP (ISO 8601: "YYYY-MM-DDTHH:MM:SS+TZ", например "2026-12-03T09:40:32+04:00")
+if "%DT_STR:~18,1%"=="" exit /b
+if /i not "%DT_STR:~10,1%"=="T" exit /b
+if not "%DT_STR:~13,1%"==":" exit /b
+if not "%DT_STR:~16,1%"==":" exit /b
+set "HH_STR=%DT_STR:~11,2%" & set "MM_STR=%DT_STR:~14,2%" & set "SS_STR=%DT_STR:~17,2%"
+goto chk_dt_verify_14
+
+:chk_dt_manual_hdr
+rem Ветка MANUAL: длина 19 и разделители гарантированы findstr и форматированием до вызова :chk_dt
+set "HH_STR=%DT_STR:~11,2%" & set "MM_STR=%DT_STR:~14,2%" & set "SS_STR=%DT_STR:~17,2%"
+
+:chk_dt_verify_14
+rem Быстрый отсев нулевых/мусорных годов до посимвольных проверок и set /a (год 1900..2100 начинается только с 1 или 2)
+if "%Y_STR:~0,1%"=="1" goto chk_dt_digits_date
+if "%Y_STR:~0,1%"=="2" goto chk_dt_digits_date
+exit /b
+
+:chk_dt_digits_date
+rem Единая проверка оставшихся 7 цифр даты (первая цифра 1 или 2 уже проверена)
+if "%Y_STR:~1,1%" LSS "0" exit /b
+if "%Y_STR:~1,1%" GTR "9" exit /b
+if "%Y_STR:~2,1%" LSS "0" exit /b
+if "%Y_STR:~2,1%" GTR "9" exit /b
+if "%Y_STR:~3,1%" LSS "0" exit /b
+if "%Y_STR:~3,1%" GTR "9" exit /b
+if "%M_STR:~0,1%" LSS "0" exit /b
+if "%M_STR:~0,1%" GTR "9" exit /b
+if "%M_STR:~1,1%" LSS "0" exit /b
+if "%M_STR:~1,1%" GTR "9" exit /b
+if "%D_STR:~0,1%" LSS "0" exit /b
+if "%D_STR:~0,1%" GTR "9" exit /b
+if "%D_STR:~1,1%" LSS "0" exit /b
+if "%D_STR:~1,1%" GTR "9" exit /b
+
+rem "100%X% %% 100" защищает от восьмеричной трактовки ведущих нулей ("08", "09" -> 0 в cmd)
+set /a "Y_CHK=10000%Y_STR% %% 10000"
+set /a "M_CHK=100%M_STR% %% 100"
+set /a "D_CHK=100%D_STR% %% 100"
+
 if %Y_CHK% LSS 1900 exit /b
 if %Y_CHK% GTR 2100 exit /b
 if %M_CHK% LSS 1 exit /b
@@ -770,47 +626,35 @@ if %M_CHK% GTR 12 exit /b
 if %D_CHK% LSS 1 exit /b
 if %D_CHK% GTR 31 exit /b
 
-set "DATE_VALID=1"
-exit /b
+if /i "%~1"=="DATE" goto chk_dt_ok_date
 
+rem Проверка 6 цифр времени для режимов FULL, XMP и MANUAL
+if "%HH_STR:~0,1%" LSS "0" exit /b
+if "%HH_STR:~0,1%" GTR "9" exit /b
+if "%HH_STR:~1,1%" LSS "0" exit /b
+if "%HH_STR:~1,1%" GTR "9" exit /b
+if "%MM_STR:~0,1%" LSS "0" exit /b
+if "%MM_STR:~0,1%" GTR "9" exit /b
+if "%MM_STR:~1,1%" LSS "0" exit /b
+if "%MM_STR:~1,1%" GTR "9" exit /b
+if "%SS_STR:~0,1%" LSS "0" exit /b
+if "%SS_STR:~0,1%" GTR "9" exit /b
+if "%SS_STR:~1,1%" LSS "0" exit /b
+if "%SS_STR:~1,1%" GTR "9" exit /b
 
+set /a "HH_CHK=100%HH_STR% %% 100"
+set /a "MM_CHK=100%MM_STR% %% 100"
+set /a "SS_CHK=100%SS_STR% %% 100"
 
-
-
-
-:check_time_format
-rem Извлечение часов/минут/секунд из 6-символьной строки (например, 081234)
-rem Проверяем длину - должно быть минимум 6 символов
-if "%HMSCAND:~5,1%"=="" exit /b
-
-rem Минимальная проверка - первый символ каждой пары должен быть цифрой
-if "%HMSCAND:~0,1%" GTR "9" exit /b
-if "%HMSCAND:~0,1%" LSS "0" exit /b
-if "%HMSCAND:~2,1%" GTR "9" exit /b
-if "%HMSCAND:~2,1%" LSS "0" exit /b
-if "%HMSCAND:~4,1%" GTR "9" exit /b
-if "%HMSCAND:~4,1%" LSS "0" exit /b
-
-rem Извлекаем HH, MM, SS с обходом ведущих нулей
-set "HH_CHK=" & set "MM_CHK=" & set "SS_CHK="
-
-rem Обход бага CMD с ведущим нулём ("08" и "09"). Подробно см. в validate_date_range
-set /a HH_CHK=100%HMSCAND:~0,2% %% 100
-set /a MM_CHK=100%HMSCAND:~2,2% %% 100
-set /a SS_CHK=100%HMSCAND:~4,2% %% 100
-
-rem Проверяем диапазоны
 if %HH_CHK% GTR 23 exit /b
 if %MM_CHK% GTR 59 exit /b
 if %SS_CHK% GTR 59 exit /b
 
-rem Форматируем с ведущими нулями
-set "HH=%HH_CHK%"
-if %HH_CHK% LSS 10 set "HH=0%HH_CHK%"
-set "MM=%MM_CHK%"
-if %MM_CHK% LSS 10 set "MM=0%MM_CHK%"
-set "SS=%SS_CHK%"
-if %SS_CHK% LSS 10 set "SS=0%SS_CHK%"
+rem Игнорируем: проверку точного числа дней в конкретном месяце
+rem и високосного февраля (ограничиваемся 1..31 выше).
+set "HH=%HH_STR%" & set "MM=%MM_STR%" & set "SS=%SS_STR%"
 
-set "TIME_VALID=1"
+:chk_dt_ok_date
+set "Y=%Y_STR%" & set "M=%M_STR%" & set "D=%D_STR%"
+set "RANGE_VALID=1"
 exit /b

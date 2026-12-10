@@ -6,14 +6,8 @@ set "OUTD=%USERPROFILE%\Downloads\Froz-%CMDN%"
 rem ----------------------------------------------------
 
 set "DO=Video Downloader"
-set "VRS=Froz %DO% v03.09.2025"
-set "SERV=RuTube, VK Video, Dzen, OK, Boosty, YouTube"
-set "ERRC=Некорректный номер, вводим заново."
-set "ERRL=Неверная ссылка, вводим заново."
-set "VDL=%~dp0bin\yt-dlp.exe"
-if not exist "%VDL%" echo(Не найден %VDL%, выходим.& echo(& pause & exit /b
-set "FFM=%~dp0bin\FFMpeg.exe"
-if not exist "%FFM%" echo(Не найден %FFM%, выходим.& echo(& pause & exit /b
+set "VRS=Froz %DO% v20.09.2026"
+set "SERV=YouTube, VK Video, RuTube, Boosty, Dzen, OK"
 title %DO%
 echo(%VRS%
 echo(
@@ -24,13 +18,21 @@ echo(
 echo(Форматы контейнеров при выборе дорожек:
 echo(AVC1+AAC = MP4+M4A, AVC1+OPUS = MKV+OPUS, AV01+AAC = MP4+M4A, AV01+OPUS = WEBM+OPUS
 echo(
+set "VDL=%~dp0bin\yt-dlp.exe"
+if not exist "%VDL%" echo(ОШИБКА: Не найден %VDL%, выходим.& echo(& pause & exit /b
+set "FFM=%~dp0bin\FFMpeg.exe"
+if not exist "%FFM%" echo(ОШИБКА: Не найден %FFM%, выходим.& echo(& pause & exit /b
+set "ERRL=Неверная ссылка, вводим заново."
+set "ERRC=Некорректный код, вводим заново."
 
 :inp
 set "LNKF="
 set /p "LNKF=Вставьте https-ссылку, Enter - выход: "
 if "%LNKF%"=="" echo(Выходим.& exit /b
+
 rem Обрезаем по &
 for /f "delims=&" %%n in ("%LNKF%") do set "LNK=%%n"
+
 rem Начинается ли с https://
 set "LNKC=%LNK:~0,8%"
 if /i not "%LNKC%"=="https://" echo(%ERRL%& goto inp
@@ -38,6 +40,7 @@ if /i not "%LNKC%"=="https://" echo(%ERRL%& goto inp
 :get
 rem Проверяем обновления
 "%VDL%" -U
+
 :waitloop
 set "VDLN=%~dp0bin\yt-dlp.exe.new"
 rem Ждём исчезновения файла .new - это сигнал, что yt-dlp обновился
@@ -45,92 +48,99 @@ if exist "%VDLN%" (
   ping 127.0.0.1 -n 1>nul
   goto waitloop
 )
+
 "%VDL%" -F "%LNK%"|more
-rem Видеохостинг: если удаление подстроки вроде "youtu" меняет ссылку, значит она там была - переходим в нужный блок
+
+rem Сброс флагов субтитров
+set "SUBS="
+set "VKSUBS="
+
+rem Инверсия строки: если удаление подстроки вроде "youtu" меняет ссылку, значит она там была - переходим в нужный блок
 if not "%LNK%"=="%LNK:youtu=%" goto yu-in
-if not "%LNK%"=="%LNK:rutu=%" goto ru-in
 if not "%LNK%"=="%LNK:vkvideo=%" goto vk-in
 if not "%LNK%"=="%LNK:vk.com=%" goto vk-in
+if not "%LNK%"=="%LNK:rutu=%" goto ru-in
+if not "%LNK%"=="%LNK:boosty=%" goto bo-in
 if not "%LNK%"=="%LNK:dzen=%" goto dz-in
 if not "%LNK%"=="%LNK:ok.ru=%" goto ok-in
-if not "%LNK%"=="%LNK:boosty=%" goto bo-in
 echo(Видеохостинг не определён, выходим.& pause & exit /b
+
+
 
 
 :yu-in
 set "VID="
-set /p "VID=YouTube: введите номер видео, r - повтор списка, Enter - выход: "
+set /p "VID=YouTube: введите код видео, r - повтор списка, Enter - выход: "
 if "%VID%"=="" echo(Выходим.& exit /b
-if "%VID%"=="r" "%VDL%" -F "%LNK%"|more
-rem Проверка что введены только цифры
-echo(%VID%|findstr "^[0-9]*$" >nul
-if errorlevel 1 echo(%ERRC%& goto yu-in
-if /i %VID% LSS 100 set "FMT=%VID%" & goto dl
-if /i %VID% GTR 100 goto yu-aud
+if "%VID%"=="r" "%VDL%" -F "%LNK%"|more & goto yu-in
 
-:yu-aud
+rem [0-9][0-9]* вместо [0-9]* - для защиты от 'не цифр', иначе будет вылет на LSS-GEQ
+echo(%VID%| findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 echo(%ERRC%& echo(& goto yu-in
+if %VID% GTR 999 echo(%ERRC%& echo(& goto yu-in
+
 set "AUD="
-echo(Введите номер аудиодорожки: 1 - AAC 128k (совместимее), 2 - OPUS 128k (качественнее), Enter - выход: 
-:yi
-set /p "AUD=Ввод: "
+set /p "AUD=YouTube: введите код аудио (например, 140, 251, или 251-1, Enter - выход): "
 if "%AUD%"=="" echo(Выходим.& exit /b
-if "%AUD%"=="1" set "FMT=%VID%+140" & goto dl
-if "%AUD%"=="2" set "FMT=%VID%+251" & goto dl
-echo(%ERRC%& goto yi
+
+set "FMT=%VID%+%AUD%"
+set "SUBS=1"
+goto dl
 
 
-:ru-in
-set "VID="
-echo(RuTube: введите номер видео XXX из default-XXX-0, r - повтор списка дорожек, Enter - выход.
-set /p "VID=Ввод: "
-if "%VID%"=="" echo(Выходим.& exit /b
-if "%VID%"=="r" "%VDL%" -F "%LNK%"|more
-rem Проверка что введены только цифры
-echo(%VID%|findstr "^[0-9]*$" >nul
-if errorlevel 1 echo(%ERRC%& echo(& goto ru-in
-if /i %VID% GEQ 100 set "FMT=default-%VID%-0" & goto dl
 
 
 :vk-in
 set "VID="
-echo(VK Video: введите номер видео XXX из urlXXX, или 1-8 из dash_sep-X если нужен отдельный аудиофайл, r - повтор списка, Enter - выход.
+echo(VK Video: введите код XXX из urlXXX, или 1-8 из dash_sep-X если нужен отдельный аудиофайл, r - повтор списка, Enter - выход.
+
 :vi
 set /p "VID=Ввод: "
 if "%VID%"=="" echo(Выходим.& exit /b
-if "%VID%"=="r" "%VDL%" -F "%LNK%"|more
-echo(%VID%|findstr "^[0-9]*$" >nul
+if "%VID%"=="r" "%VDL%" -F "%LNK%"|more & goto vk-in
+
+rem [0-9][0-9] вместо [0-9] - для защиты от 'не цифр', иначе будет вылет на LSS-GEQ
+echo(%VID%| findstr /r "^[0-9][0-9]*$" >nul
 if errorlevel 1 echo(%ERRC%& goto vi
-if /i %VID% LSS 11 goto vk-aud
-if /i %VID% GEQ 100 set "FMT=url%VID%" & goto dl
+set "SUBS=1" & set "VKSUBS=1"
+
+rem Порог LSS 9 хрупкий: нумерация dash_sep сквозная и плавает
+rem в зависимости от наличия 4K/8K. Если VK изменит порядок - править тут.
+if %VID% LSS 9 goto vk-aud
+
+if %VID% GEQ 100 set "FMT=url%VID%" & goto dl
+echo(%ERRC% & goto vi
 
 :vk-aud
 set "AUD="
-set /p "AUD=Введите номер аудиодорожки X из dash_sep-X audio only, q - выход: "
+set /p "AUD=Введите код аудиодорожки X из dash_sep-X audio only, q - выход: "
 if "%AUD%"=="" echo(Выходим.& exit /b
-echo(%AUD%|findstr "^[0-9]*$" >nul
+if "%AUD%"=="q" echo(Выходим.& exit /b
+
+rem [0-9][0-9]* вместо [0-9]* - для защиты от 'не цифр', иначе будет вылет на LSS-GEQ
+echo(%AUD%| findstr /r "^[0-9][0-9]*$" >nul
 if errorlevel 1 echo(%ERRC%& goto vk-aud
-if /i %AUD% LSS 10 set "FMT=dash_sep-%VID%+dash_sep-%AUD%" & goto dl
+
+if %AUD% LSS 20 set "FMT=dash_sep-%VID%+dash_sep-%AUD%" & goto dl
+echo(%ERRC% & goto vk-aud
 
 
-:dz-in
+
+
+:ru-in
 set "VID="
-echo(Dzen: введите номер видео XXX из XXX-0. Dash-варианты не имеют смысла т.к. аудио только одно, 
-echo(r - повтор списка дорожек, Enter - выход.
-:di
+echo(RuTube: введите код видео XXX из default-XXX-0, r - повтор списка дорожек, Enter - выход.
 set /p "VID=Ввод: "
 if "%VID%"=="" echo(Выходим.& exit /b
-if "%VID%"=="r" "%VDL%" -F "%LNK%"|more
-echo(%VID%|findstr "^[0-9]*$" >nul
-if errorlevel 1 echo(%ERRC%& goto di
-if /i %VID% GEQ 100 set "FMT=%VID%-0" & goto dl
+if "%VID%"=="r" "%VDL%" -F "%LNK%"|more & goto ru-in
+
+rem [0-9][0-9]* вместо [0-9]* - для защиты от 'не цифр', иначе будет вылет на LSS-GEQ
+echo(%VID%|findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 echo(%ERRC%& echo(& goto ru-in
+if %VID% GEQ 100 set "FMT=default-%VID%-0" & goto dl
+echo(%ERRC% & echo( & goto ru-in
 
 
-:ok-in
-set "VID="
-set /p "VID=OK.ru: Введите код видео, r - повтор списка, Enter - выход: "
-if "%VID%"=="" echo(Выходим.& exit /b
-if "%VID%"=="r" "%VDL%" -F "%LNK%"|more
-set "FMT=%VID%" & goto dl
 
 
 :bo-in
@@ -138,23 +148,52 @@ set "VID="
 echo(Boosty: введите код видео из нижнего списка "tiny-ultra_hd", r - повтор списка дорожек, Enter - выход.
 set /p "VID=Ввод: "
 if "%VID%"=="" echo(Выходим.& exit /b
-if "%VID%"=="r" "%VDL%" -F "%LNK%"|more
+if "%VID%"=="r" "%VDL%" -F "%LNK%"|more & goto bo-in
 set "FMT=%VID%" & goto dl
+
+
+
+
+:dz-in
+set "VID="
+echo(Dzen: введите код видео XXX из XXX-0. Dash-коды не имеют смысла т.к. аудио только одно, 
+echo(r - повтор списка дорожек, Enter - выход.
+:di
+set /p "VID=Ввод: "
+if "%VID%"=="" echo(Выходим.& exit /b
+if "%VID%"=="r" "%VDL%" -F "%LNK%"|more & goto dz-in
+
+rem [0-9][0-9]* вместо [0-9]* - для защиты от 'не цифр', иначе будет вылет на LSS-GEQ
+echo(%VID%| findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 echo(%ERRC%& goto di
+if %VID% GEQ 100 set "FMT=%VID%-0" & goto dl
+echo(%ERRC% & goto di
+
+
+
+
+:ok-in
+set "VID="
+set /p "VID=OK.ru: введите код видео, r - повтор списка, Enter - выход: "
+if "%VID%"=="" echo(Выходим.& exit /b
+if "%VID%"=="r" "%VDL%" -F "%LNK%"|more & goto ok-in
+set "FMT=%VID%" & goto dl
+
+
 
 
 :dl
 echo(Скачиваем...
 if not exist "%OUTD%" md "%OUTD%">nul
-rem Ключ -k убирать нельзя, так как при раздельном указании видео и аудиодорожек
-rem yt-dlp через ключ -x извлекает аудиодорожку в отдельный файл,
-rem и кроме временных DASH-файлов он удаляет и сам видеофайл считая его тоже временным
-"%VDL%" ^
-    -f %FMT% --console-title -w -x -k --write-subs --sub-langs ru --convert-subtitles srt ^
-    --windows-filenames -o "%OUTD%\%%(upload_date>%%Y-%%m-%%d)s_%%(title)s_%%(id)s.%%(ext)s" ^
-    "%LNK%"
-rem Удаляем DASH-фрагменты вручную: yt-dlp при -x удаляет и видео, поэтому используем -k и чистим сами
-set "VATMP=%OUTD%\*.f*.*"
-if exist "%VATMP%" del "%VATMP%"
+rem -k обязателен: иначе yt-dlp при -x и раздельных дорожках удалит видеофайл как временный
+set "KEYS=--console-title -w -x -k --windows-filenames"
+rem Субтитры только для YT и VK (на других не встречались)
+if defined SUBS set "KEYS=%KEYS% --write-subs --sub-langs ru --convert-subtitles srt"
+rem VK отдает сабы с расширением 'ru.Ru AUTO'. Флаг ниже игнорирует ошибку unusual extension.
+if defined VKSUBS set "KEYS=%KEYS% --compat-options allow-unsafe-ext"
+"%VDL%" -f %FMT% %KEYS% -o "%OUTD%\%%(upload_date>%%Y-%%m-%%d)s_%%(title)s_%%(id)s.%%(ext)s" "%LNK%"
+rem Чистим временные DASH-фрагменты вручную (из-за связки -x и -k)
+del /f /q "%OUTD%\*.f*.*" 2>nul
 start "" "%OUTD%"
 chcp 866 >nul
 set "EV=%temp%\%CMDN%-%random%%random%.vbs"

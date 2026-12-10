@@ -1,48 +1,54 @@
 @echo off
-:: FMTS: список поддерживаемых расширений. Обязательны пробелы по краям и между, и точки.
+:: FMTS: список поддерживаемых расширений. Обязательны точки, и пробелы по краям и между.
 :: EOUT: выходное расширение - без точки.
-set "FMTS= .ac3 .aac .eac3 .flac .m4a .m4b .mka .mp3 .ogg .opus .wma .wv "
+set "FMTS= .aac .ac3 .alac .ape .dts .dtshd .eac3 .flac .m4a .m4b .mka .mp2 .mp3 .ogg .opus .thd .truehd .wma .wv "
 set "EOUT=wav"
+set "KEYS=-map_metadata -1 -fflags +bitexact -ac 2 -c:a pcm_s16le"
+set "VRS=Froz: Конвертация в стерео WAV. v30.09.2026"
 
-set "DO=All audio to .%EOUT%"
-title %DO%
-set "VRS=Froz %DO% v01.07.2026"
+title %VRS%
 echo(%VRS%
 echo(
 set "CMDN=%~n0"
 set "EX=%~dp0bin\ffmpeg.exe"
 if not exist "%EX%" echo("%EX%" не найден, выходим.& echo(& pause & exit /b
 if "%~1"=="" (
-    echo(Поддерживаемые форматы:%FMTS%
-    echo(Перетащите на скрипт файлы или одну папку.
+    echo(Источник: %FMTS%
+    echo(Результат: .%EOUT%
     echo(
-    pause
-    exit /b
+    echo(Перетащите на скрипт файлы или папку.& pause & exit /b
 )
-:: Флаг: был ли обработан хотя бы один файл - для сообщения о пустом результате.
 set "FOUND="
-:: Проверяем первый аргумент - папка или файл
+
+rem Определяем режим работы - файлы или папка
 set "ATR=%~a1"
 if /I "%ATR:~0,1%"=="d" goto folder
+
+rem Одиночные файлы - полные пути без pushd: быстрее, нет лимита стека cmd (28), безопасно для UNC.
 echo(Обработка файлов...
 echo(
-:loop
+:files
 if "%~1"=="" goto e
+rem Папки пропускаем
+set "ATTR=%~a1"
+if /i "%ATTR:~0,1%"=="d" goto next
 set "FNF=%~f1"
 set "FN=%~n1"
 set "EXT=%~x1"
 set "OUTF=%~dp1%~n1.%EOUT%"
 call :go
+:next
 shift
-goto loop
+goto files
 
 :folder
 echo(Обработка папки "%~n1"
 echo(
-:: Используем pushd+popd, а не cd /d на редкий случай обработки файлов в сетевых папках \\server\share\file.ext
+rem Используем pushd+popd, а не cd /d на случай обработки файлов в сетевых папках \\server\share\file.ext
+rem Цикл for * находит только файлы. Папки игнорируются
 pushd "%~f1"
-for /f "delims=" %%F in ('dir /b /a-d') do (
-    set "FNF=%%~fF"
+for %%F in (*) do (
+    set "FNF=%%~nxF"
     set "FN=%%~nF"
     set "EXT=%%~xF"
     set "OUTF=%%~nF.%EOUT%"
@@ -54,27 +60,22 @@ echo(Папка "%~n1" обработана.
 goto e
 
 :go
-if not exist "%FNF%" goto skip
-if /i "%EXT%"=="" goto skip
-echo(%FMTS% | findstr /i /c:" %EXT% " >nul
-if errorlevel 1 goto skip
-if /i "%EXT%"==".%EOUT%" goto skip
-if exist "%OUTF%" goto skip
-echo(Конвертируем: "%FN%%EXT%" -^> "%FN%.%EOUT%"
-"%EX%" -hide_banner -i "%FNF%" -map_metadata -1 -fflags +bitexact -f %EOUT% -c:a pcm_s16le "%OUTF%"
+if "%EXT%"=="" exit /b
+if not exist "%FNF%" exit /b
+echo(%FMTS%| findstr /i /c:" %EXT% " >nul
+if errorlevel 1 exit /b
+if /i "%EXT%"==".%EOUT%" exit /b
+if exist "%OUTF%" echo("%FN%%EXT%" пропущен - уже обработан& echo(& exit /b
+echo(Обработка: "%FN%%EXT%" -^> "%FN%.%EOUT%"
+"%EX%" -hide_banner -i "%FNF%" %KEYS% "%OUTF%"
 echo(
 set "FOUND=1"
 exit /b
-:skip
-echo("%FN%%EXT%" - пропущен (неподдерживаемый или уже обработан)
-echo(
-exit /b
-
 
 :e
 if not defined FOUND echo(Нет файлов поддерживаемых форматов.
 set "EV=%temp%\%CMDN%-end-%random%.vbs"
-set "EMSG=Все файлы обработаны."
+set "EMSG=Готово."
 chcp 1251 >nul
 >"%EV%" echo(MsgBox "%EMSG%",,"%CMDN%"
 chcp 866 >nul
