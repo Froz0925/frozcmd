@@ -1,7 +1,7 @@
 @echo off
 rem Перекодирование видеофайлов в уменьшенный размер с высоким качеством
 set "DO=Video recode script"
-set "VRS=Froz %DO% v20.08.2026"
+set "VRS=Froz %DO% v23.09.2026"
 
 rem === Блок: ПРОВЕРКИ ===
 title %DO%
@@ -69,8 +69,8 @@ set "IOEMW=%temp%\%CMDN%-inioemw.txt"
 >>"%IOEMW%" echo(
 >>"%IOEMW%" echo(; КОДЕК: CPU - медленно, макс. кач-во. По убыванию эффективности - меньший размер
 >>"%IOEMW%" echo(; при том же качестве: libsvtav1, libx265, libx264. 
->>"%IOEMW%" echo(; GPU (nvenc-Nvidia, amf-AMD, qsv-Intel): av1_nvenc, av1_amf, av1_qsv
->>"%IOEMW%" echo(; hevc_nvenc, hevc_amf, hevc_qsv. Требования к железу - см. %CMDN%.txt.
+>>"%IOEMW%" echo(; GPU (nvenc-Nvidia, amf-AMD, qsv-Intel): av1_nvenc, av1_amf, av1_qsv, 
+>>"%IOEMW%" echo(; hevc_nvenc, hevc_amf, hevc_qsv, h264_nvenc, h264_amf, h264_qsv.
 >>"%IOEMW%" echo(CODEC=libsvtav1
 >>"%IOEMW%" echo(
 >>"%IOEMW%" echo(; FPS: 24, 25, 30, 50, 60, 24000/1001 (~23.976), 30000/1001 (~29.97). Пусто = авто.
@@ -98,20 +98,14 @@ rem Проверка наличия входных файлов
 if "%~1" == "" goto HELP
 rem Проверяем первый аргумент на "папка", если да - выходим из ВСЕГО скрипта.
 set "ATTR=%~a1"
-if /i "%ATTR:~0,1%"=="d" (
-    echo([ERROR] Папки не обрабатываются, выходим.
-    echo(
-    pause
-    goto FASTEXIT
-)
+if /i "%ATTR:~0,1%"=="d" echo([ERROR] Папки не обрабатываются, выходим.& echo(& pause & goto FASTEXIT
 goto READ_INI
 :HELP
 echo([!] Не заданы входные файлы.
 echo(
-echo(Использование: При необходимости измените настройки в файле
+echo(Использование: Установите настройки в файле
 echo(%INIFULL%
-echo(редактором для Unicode TXT-файлов, например Блокнотом.
-echo(
+echo(редактором для Unicode TXT-файлов (UTF-8), например Блокнотом.
 echo(Затем перетяните или вставьте видеофайлы на этот файл.
 echo(
 goto FASTEXIT
@@ -178,7 +172,6 @@ if not defined NAME_APPEND (
     echo(не задан суффикс выходных файлов - принимаем: %NAME_APPEND%
     echo(
 )
-
 rem Проверка: поддерживает ли GPU выбранный GPU-кодек. CPU - пропускаем
 if /i "%CODEC:~0,3%" == "lib" goto SKIP_GCHK
 rem По умолчанию целимся в 10-bit (p010le) для HEVC и AV1
